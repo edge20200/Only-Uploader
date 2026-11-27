@@ -781,6 +781,11 @@ class Prep():
             meta['video_codec'] = self.get_video_codec(bdinfo)
         else:
             meta['video_encode'], meta['video_codec'], meta['has_encode_settings'], meta['bit_depth'] = self.get_video_encode(mi, meta['type'], bdinfo)
+        # guessit swallows the hyphenated codec token into the release group for AV1
+        # releases (e.g. "...AV1-GROUP" -> release_group "AV1-GROUP"); strip it so it
+        # doesn't duplicate with video_encode "AV1" in the generated name
+        if str(meta.get('video_encode', '')).strip().upper() == 'AV1' and re.match(r'^-AV1-', meta.get('tag', ''), flags=re.IGNORECASE):
+            meta['tag'] = re.sub(r'^-AV1-', '-', meta['tag'], count=1, flags=re.IGNORECASE)
         if meta.get('no_edition') is False:
             meta['edition'], meta['repack'] = self.get_edition(meta['path'], bdinfo, meta['filelist'], meta.get('manual_edition'))
             if "REPACK" in meta.get('edition', ""):
@@ -2777,70 +2782,72 @@ class Prep():
             video_codec = f"MPEG-{mi['media']['track'][1].get('Format_Version')}"
         return video_encode, video_codec, has_encode_settings, bit_depth
 
-    def get_edition(self, video, bdinfo, filelist, manual_edition):
-        if video.lower().startswith('dc'):
-            video = video.replace('dc', '', 1)
+        def get_edition(self, video, bdinfo, filelist, manual_edition):
+            if video.lower().startswith('dc'):
+                video = video.replace('dc', '', 1)
 
-        guess = guessit(video)
-        tag = guess.get('release_group', 'NOGROUP')
-        repack = ""
-        edition = ""
+            guess = guessit(video)
+            tag = guess.get('release_group', 'NOGROUP')
+            repack = ""
+            edition = ""
 
-        if bdinfo is not None:
-            try:
-                edition = guessit(bdinfo['label'])['edition']
-            except Exception as e:
-                print(f"BDInfo Edition Guess Error: {e}")
-                edition = ""
-        else:
-            try:
-                edition = guess.get('edition', "")
-            except Exception as e:
-                print(f"Video Edition Guess Error: {e}")
-                edition = ""
+            if bdinfo is not None:
+                try:
+                    edition = guessit(bdinfo['label'])['edition']
+                except Exception as e:
+                    print(f"BDInfo Edition Guess Error: {e}")
+                    edition = ""
+            else:
+                try:
+                    edition = guess.get('edition', "")
+                except Exception as e:
+                    print(f"Video Edition Guess Error: {e}")
+                    edition = ""
 
-        if isinstance(edition, list):
-            edition = " ".join(edition)
+            if isinstance(edition, list):
+                edition = " ".join(edition)
 
-        if len(filelist) == 1:
-            video = os.path.basename(video)
+            # Only scan the release name itself (folder/file basename) so parent
+            # directory names can't false-match REPACK/V2/V3/V4/PROPER/RERIP
+            # (e.g. a "...TV-2160..." parent folder contains "V2")
+            video = os.path.basename(video.rstrip('/\\'))
 
-        video = video.upper().replace('.', ' ').replace(tag.upper(), '').replace('-', '')
+            video = video.upper().replace('.', ' ').replace(tag.upper(), '').replace('-', '')
 
-        if "OPEN MATTE" in video:
-            edition = edition + " Open Matte"
+            if "OPEN MATTE" in video:
+                edition = edition + " Open Matte"
 
-        if manual_edition:
-            if isinstance(manual_edition, list):
-                manual_edition = " ".join(manual_edition)
-            edition = str(manual_edition)
-        edition = edition.replace(",", " ")
+            if manual_edition:
+                if isinstance(manual_edition, list):
+                    manual_edition = " ".join(manual_edition)
+                edition = str(manual_edition)
+            edition = edition.replace(",", " ")
 
-        # print(f"Edition After Manual Edition: {edition}")
+            # print(f"Edition After Manual Edition: {edition}")
 
-        if "REPACK" in (video or edition.upper()) or "V2" in video:
-            repack = "REPACK"
-        if "REPACK2" in (video or edition.upper()) or "V3" in video:
-            repack = "REPACK2"
-        if "REPACK3" in (video or edition.upper()) or "V4" in video:
-            repack = "REPACK3"
-        if "PROPER" in (video or edition.upper()):
-            repack = "PROPER"
-        if "RERIP" in (video or edition.upper()):
-            repack = "RERIP"
+            if "REPACK" in video or "REPACK" in edition.upper() or "V2" in video:
+                repack = "REPACK"
+            if "REPACK2" in video or "REPACK2" in edition.upper() or "V3" in video:
+                repack = "REPACK2"
+            if "REPACK3" in video or "REPACK3" in edition.upper() or "V4" in video:
+                repack = "REPACK3"
+            if "PROPER" in video or "PROPER" in edition.upper():
+                repack = "PROPER"
+            if "RERIP" in video or "RERIP" in edition.upper():
+                repack = "RERIP"
 
-        # print(f"Repack after Checks: {repack}")
+            # print(f"Repack after Checks: {repack}")
 
-        # Only remove REPACK, RERIP, or PROPER from edition if they're not part of manual_edition
-        if not manual_edition or all(tag.lower() not in ['repack', 'repack2', 'repack3', 'proper', 'rerip'] for tag in manual_edition.strip().lower().split()):
-            edition = re.sub(r"(\bREPACK\d?\b|\bRERIP\b|\bPROPER\b)", "", edition, flags=re.IGNORECASE).strip()
-        print(f"Final Edition: {edition}")
-        bad = ['internal', 'limited', 'retail']
+            # Only remove REPACK, RERIP, or PROPER from edition if they're not part of manual_edition
+            if not manual_edition or all(tag.lower() not in ['repack', 'repack2', 'repack3', 'proper', 'rerip'] for tag in manual_edition.strip().lower().split()):
+                edition = re.sub(r"(\bREPACK\d?\b|\bRERIP\b|\bPROPER\b)", "", edition, flags=re.IGNORECASE).strip()
+            print(f"Final Edition: {edition}")
+            bad = ['internal', 'limited', 'retail']
 
-        if edition.lower() in bad:
-            edition = re.sub(r'\b(?:' + '|'.join(bad) + r')\b', '', edition, flags=re.IGNORECASE).strip()
+            if edition.lower() in bad:
+                edition = re.sub(r'\b(?:' + '|'.join(bad) + r')\b', '', edition, flags=re.IGNORECASE).strip()
 
-        return edition, repack
+            return edition, repack
 
     """
     Create Torrent
@@ -4104,10 +4111,10 @@ class Prep():
         try:
             # Get movie details using imdbinfo
             movie = get_movie(imdb_id)
-            
+
             if not movie:
                 return "", None
-            
+
             # Get original language - use safe attribute access
             # Try different possible attribute names
             original_language = None
@@ -4117,14 +4124,14 @@ class Prep():
                     original_language = original_language[0] if len(original_language) >= 1 else None
                 else:
                     original_language = None
-            
+
             # Get AKA title - use title as fallback
             aka = movie.title if movie.title else ""
             if aka and aka != movie.title:
                 aka = f" AKA {aka}"
             else:
                 aka = ""
-                
+
             return aka, original_language
         except Exception as e:
             console.print(f"[yellow]IMDB: Error getting AKA for {imdb_id}: {str(e)}[/yellow]")
@@ -4189,15 +4196,15 @@ class Prep():
             try:
                 # imdbinfo accepts both "tt0133093" and "0133093" formats
                 movie = get_movie(imdbID)
-                
+
                 if not movie or not hasattr(movie, 'title'):
                     console.print(f"[yellow]IMDB: Could not retrieve movie data for IMDB ID: {imdbID}[/yellow]")
                     return imdb_info
-                
+
                 imdb_info['title'] = movie.title
                 imdb_info['year'] = movie.year
-                imdb_info['aka'] = (movie.title_localized 
-                        or movie.title 
+                imdb_info['aka'] = (movie.title_localized
+                        or movie.title
                         or '').replace(' - IMDb', '')
                 imdb_info['type'] = movie.kind
                 imdb_info['imdbID'] = movie.imdb_id
@@ -4213,7 +4220,7 @@ class Prep():
                     # IMDb credits most series to creators rather than directors
                     series_info = getattr(movie, 'info_series', None)
                     imdb_info['directors'] = [p.name for p in (getattr(series_info, 'creators', None) or []) if getattr(p, 'name', None)]
-                                
+
             except Exception as e:
                 console.print(f"[yellow]IMDB: Error fetching data for IMDB ID {imdbID}: {str(e)}[/yellow]")
         else:
@@ -4227,7 +4234,7 @@ class Prep():
             }
             if len(meta.get('tmdb_directors', [])) >= 1:
                 imdb_info['directors'] = meta['tmdb_directors']
-    
+
         return imdb_info
 
     async def search_imdb(self, filename, search_year):
@@ -4235,7 +4242,7 @@ class Prep():
         try:
             # Search for titles matching the filename
             results = search_title(filename)
-            
+
             if results and hasattr(results, 'titles'):
                 # Find the best match
                 for movie in results.titles:
@@ -4253,7 +4260,7 @@ class Prep():
                                 console.print(f"[yellow]Found partial match: {movie.title} ({movie.year}) - ID: {movie.imdb_id}[/yellow]")
         except Exception as e:
             console.print(f"[yellow]IMDB: Error searching for {filename}: {str(e)}[/yellow]")
-        
+
         return imdbID
 
     async def imdb_other_meta(self, meta):
